@@ -1,0 +1,17 @@
+
+# Python environment (2.2 GB, Mac-only, rebuild from requirements.txt)
+.conda/
+
+# Dataset (2.3 GB, 45k images) - too big for GitHub
+data/driving_dataset/
+
+# Training outputs
+model_training/train_steering_angle/save/
+model_training/train_steering_angle/logs/
+runs/
+
+# Python / macOS clutter
+__pycache__/
+*.pyc
+*.egg-info/
+.DS_Store

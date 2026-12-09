@@ -1,6 +1,8 @@
 #!/bin/bash
 # Slurm job: retrain the steering-angle CNN on one GPU of Ruche, then score it.
 # Submit from the project root:   sbatch scripts/train_steering.slurm
+# Extra arguments go to train.py, e.g.:   sbatch scripts/train_steering.slurm --augment
+# Each job writes to its own folder, runs/<job id>/, so runs never overwrite each other.
 #
 # Lines starting with "#SBATCH" are instructions to Slurm (they look like comments to bash).
 #SBATCH --job-name=fsd-steering          # name shown in squeue
@@ -22,10 +24,15 @@ conda activate "$WORKDIR/envs/fsd"
 
 cd "$SLURM_SUBMIT_DIR"                    # the folder you ran sbatch from (project root)
 
-python -u model_training/train_steering_angle/train.py --epochs 30
+RUN=runs/$SLURM_JOB_ID
+python -u model_training/train_steering_angle/train.py --epochs 30 \
+    --out-dir "$RUN/save" --log-dir "$RUN/logs" "$@"
 
+echo "===== BEST epoch, VALIDATION frames"
 python -u model_training/train_steering_angle/evaluate.py \
-    --checkpoint model_training/train_steering_angle/save/best/model.ckpt \
-    --csv logs/val_predictions_${SLURM_JOB_ID}.csv
+    --checkpoint "$RUN/save/best/model.ckpt" --csv "$RUN/val_predictions.csv"
+echo "===== LAST epoch, TRAIN frames"
+python -u model_training/train_steering_angle/evaluate.py --split train \
+    --checkpoint "$RUN/save/model.ckpt"
 
 echo "Finished $(date)"

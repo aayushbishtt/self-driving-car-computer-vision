@@ -34,6 +34,9 @@ def parse_args():
     p.add_argument("--learning-rate", type=float, default=1e-4)
     p.add_argument("--l2", type=float, default=0.001, help="L2 weight-decay strength")
     p.add_argument("--keep-prob", type=float, default=0.8, help="dropout keep probability while training")
+    p.add_argument("--allow-cpu", action="store_true", help="train even if no GPU is usable (slow)")
+    p.add_argument("--augment", action="store_true",
+                   help="random left-right flips (angle negated) and brightness on training batches")
     p.add_argument("--out-dir", default="model_training/train_steering_angle/save")
     p.add_argument("--log-dir", default="model_training/train_steering_angle/logs")
     return p.parse_args()
@@ -51,9 +54,14 @@ def evaluate(sess, data, batch_size):
 
 def main():
     args = parse_args()
-    print("GPUs visible to TensorFlow:", tensorflow.config.list_physical_devices("GPU"), flush=True)
+    gpus = tensorflow.config.list_physical_devices("GPU")
+    print("GPUs visible to TensorFlow:", gpus, flush=True)
+    if not gpus and not args.allow_cpu:
+        raise SystemExit("No usable GPU (see CUDA errors above). Resubmit the job; "
+                         "pass --allow-cpu to train on CPU anyway.")
 
-    data = driving_data.SteeringDataset()
+    print("Settings:", vars(args), flush=True)
+    data = driving_data.SteeringDataset(augment=args.augment)
     steps_per_epoch = data.num_train // args.batch_size
     print(f"train={data.num_train} val={data.num_val} steps/epoch={steps_per_epoch}", flush=True)
 

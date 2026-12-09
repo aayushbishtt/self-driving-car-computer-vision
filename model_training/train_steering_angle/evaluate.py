@@ -38,9 +38,9 @@ def main():
 
     paths, angles = driving_data.read_labels()
     train_part, val_part = driving_data.time_split(paths, angles)
-    val_paths, val_angles = val_part if args.split == "val" else train_part
+    val_paths, _ = val_part if args.split == "val" else train_part
     print(f"{args.split} set: {len(val_paths)} frames ({val_paths[0]} ... {val_paths[-1]})")
-    images = driving_data.load_images(val_paths, args.split)
+    images, val_angles = driving_data.load_split(args.split)
 
     with tf.Session() as sess:
         tf.train.Saver().restore(sess, args.checkpoint)

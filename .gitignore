@@ -17,3 +17,7 @@ __pycache__/
 *.pyc
 *.egg-info/
 .DS_Store
+
+# Preprocessed image cache (1.8 GB), rebuilt automatically
+*.npy
+*.npy.tmp

@@ -9,6 +9,8 @@ data/driving_dataset/
 model_training/train_steering_angle/save/
 model_training/train_steering_angle/logs/
 runs/
+logs/
+*.csv
 
 # Python / macOS clutter
 __pycache__/

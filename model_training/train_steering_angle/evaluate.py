@@ -3,6 +3,9 @@
 Run from the project root:
     python model_training/train_steering_angle/evaluate.py --checkpoint saved_models/regression_model/model.ckpt
 
+Add --split train to score the training frames instead. Comparing the two tells you whether the
+model failed to learn at all (bad on both) or memorised the training drive (good on train only).
+
 Prints the mean absolute error (MAE) in degrees, overall and split by how sharp the real turn
 was, next to a "dumb baseline" that always predicts 0 degrees (drive straight). A useful model
 must beat that baseline, especially on the turns.
@@ -29,12 +32,15 @@ def main():
     p.add_argument("--checkpoint", required=True, help="e.g. saved_models/regression_model/model.ckpt")
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--csv", help="optional: save frame, true and predicted angle to this CSV file")
+    p.add_argument("--split", choices=["val", "train"], default="val",
+                   help="which part of the drive to score (default: val, the last 20%%)")
     args = p.parse_args()
 
     paths, angles = driving_data.read_labels()
-    _, (val_paths, val_angles) = driving_data.time_split(paths, angles)
-    print(f"Validation set: {len(val_paths)} frames ({val_paths[0]} ... {val_paths[-1]})")
-    images = driving_data.load_images(val_paths, "validation")
+    train_part, val_part = driving_data.time_split(paths, angles)
+    val_paths, val_angles = val_part if args.split == "val" else train_part
+    print(f"{args.split} set: {len(val_paths)} frames ({val_paths[0]} ... {val_paths[-1]})")
+    images = driving_data.load_images(val_paths, args.split)
 
     with tf.Session() as sess:
         tf.train.Saver().restore(sess, args.checkpoint)
@@ -48,7 +54,7 @@ def main():
     err = np.abs(pred_deg - true_deg)
     zero_err = np.abs(true_deg)  # error of always predicting 0 degrees
 
-    print(f"\nCheckpoint: {args.checkpoint}")
+    print(f"\nCheckpoint: {args.checkpoint}  (scored on: {args.split})")
     print(f"{'real angle (deg)':<18}{'frames':>8}{'model MAE':>12}{'predict-0 MAE':>16}")
     print("-" * 54)
     for lo, hi, name in BUCKETS:

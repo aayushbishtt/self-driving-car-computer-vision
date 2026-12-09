@@ -141,3 +141,10 @@ class SteeringDataset:
         for start in range(0, self.num_val, batch_size):
             end = start + batch_size
             yield self.val_x[start:end].astype(np.float32) / 255.0, self.val_y[start:end]
+
+
+if __name__ == "__main__":
+    # Build (or check) the cache on its own, e.g. in a CPU-only Slurm job:
+    #   python model_training/train_steering_angle/driving_data.py
+    imgs, angs = load_all()
+    print(f"Cache ready: {imgs.shape} {imgs.dtype}, {len(angs)} angles")

@@ -1,9 +1,10 @@
-"""Score a trained steering model on the validation set (the last 20% of the drive).
+"""Score a trained steering model on the validation set (by default the last 20% of the drive).
 
 Run from the project root:
     python model_training/train_steering_angle/evaluate.py --checkpoint saved_models/regression_model/model.ckpt
 
-Add --split train to score the training frames instead. Comparing the two tells you whether the
+Use the same --gap / --n-folds / --fold / --block-size as in training, so the same frames are
+held out. Add --split train to score the training frames instead. Comparing the two tells you whether the
 model failed to learn at all (bad on both) or memorised the training drive (good on train only).
 
 Prints the mean absolute error (MAE) in degrees, overall and split by how sharp the real turn
@@ -34,13 +35,18 @@ def main():
     p.add_argument("--csv", help="optional: save frame, true and predicted angle to this CSV file")
     p.add_argument("--split", choices=["val", "train"], default="val",
                    help="which part of the drive to score (default: val, the last 20%%)")
+    p.add_argument("--gap", type=int, default=driving_data.GAP)
+    p.add_argument("--n-folds", type=int, default=0, help="0 = time split; K > 1 = blocked K-fold")
+    p.add_argument("--fold", type=int, default=0)
+    p.add_argument("--block-size", type=int, default=driving_data.BLOCK_SIZE)
     args = p.parse_args()
 
-    paths, angles = driving_data.read_labels()
-    train_part, val_part = driving_data.time_split(paths, angles)
-    val_paths, _ = val_part if args.split == "val" else train_part
+    split_kw = dict(gap=args.gap, n_folds=args.n_folds, fold=args.fold, block_size=args.block_size)
+    paths, _ = driving_data.read_labels()
+    images, val_angles, idx = driving_data.load_split(args.split, **split_kw)
+    val_paths = [paths[i] for i in idx]
+    print(f"Split: {driving_data.describe_split(args.n_folds, args.fold, args.gap, args.block_size)}")
     print(f"{args.split} set: {len(val_paths)} frames ({val_paths[0]} ... {val_paths[-1]})")
-    images, val_angles = driving_data.load_split(args.split)
 
     with tf.Session() as sess:
         tf.train.Saver().restore(sess, args.checkpoint)

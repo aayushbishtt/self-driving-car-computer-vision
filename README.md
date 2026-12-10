@@ -5,8 +5,6 @@
 
 ## Demo
 
-<!-- On github.com: edit this README, delete the next line and drag demo_3x.mp4 into its place.
-     GitHub replaces it with a https://github.com/user-attachments/assets/... link that plays inline. -->
 https://github.com/user-attachments/assets/2a5f0463-094e-420a-b5d4-3dc7047b7858
 
 
@@ -104,7 +102,12 @@ flowchart LR
 
 **Data**: 45,406 frames (455×256 JPEG) from one human driver, each with a steering-wheel angle in `data.txt`. Positive = right. The labels are heavily skewed towards driving straight: 59% of frames are within ±10°.
 
-**Train/validation split**: split **by time** (frames 0–36,323 train, 36,324–45,405 validate). Neighbouring frames are near-duplicates, so a random shuffle leaks almost every validation frame into training. The original code did shuffle randomly; see [Results](#results).
+**Train/validation split**: never a random shuffle. Neighbouring frames are near-duplicates, so a random split leaks almost every validation frame into training (the original code did this; see [Results](#results)). Two leak-free options:
+
+- **Time split (default):** the last 20% of the drive (frames 36,324–45,405) validates. The 100 training frames just before the boundary are dropped (a *purge gap*), so no near-twin of a validation frame sits across the cut.
+- **Blocked 5-fold cross-validation:** the drive is cut into contiguous blocks of 1,000 frames and whole blocks are dealt out to 5 folds (block *b* → fold *b* mod 5), with the same 100-frame gap at every block edge. Every part of the drive is validated exactly once, so the score no longer depends on whether the last 20% happens to be easy (it is: more straight road, no sharp right turns). The model is not forecasting, it maps one frame to that frame's angle, so the leak comes from near-duplicate neighbours rather than from the direction of time. That is why blocks with gaps are used instead of forward-chaining `TimeSeriesSplit`.
+
+**Augmentation** (`--augment`): random left-right flips with the angle negated, and random brightness (60–140%). Validation frames are never augmented.
 
 ## The perception models
 
@@ -127,7 +130,8 @@ Steering error is reported as mean absolute error (MAE) in degrees of steering-w
 |---|---:|---|
 | Always predict 0° (baseline) | 12.86° | The score of a useless model |
 | Saved checkpoint (`saved_models/regression_model`) | 3.59° (RMSE 5.62°, worst miss 135.4°) | **Optimistic**: trained on a random 80% split that overlapped most of this validation set |
-| Retrained with the time-based split | *TBD* | The first honest number; to be added |
+| Retrained, time split + 100-frame gap | *TBD* | The first honest number; to be added |
+| Blocked 5-fold CV (mean ± std) | *TBD* | Covers the whole drive; to be added |
 
 These are **open-loop** scores: the model is graded on recorded frames, not by driving a car. See [Limitations](#limitations).
 
@@ -138,9 +142,10 @@ These are **open-loop** scores: the model is graded on recorded frames, not by d
 ├── model_training/
 │   ├── train_steering_angle/
 │   │   ├── model.py          # PilotNet graph (TF1-style via tf.compat.v1)
-│   │   ├── driving_data.py   # loads data.txt, time-based split, preprocessing
-│   │   ├── train.py          # training loop, best-checkpoint saving, TensorBoard logs
-│   │   └── evaluate.py       # MAE per turn bucket vs. the predict-0° baseline
+│   │   ├── driving_data.py   # loads data.txt, image cache, time split / blocked K-fold with gap, augmentation
+│   │   ├── train.py          # training loop, best-checkpoint saving, TensorBoard logs, result.json
+│   │   ├── evaluate.py       # MAE per turn bucket vs. the predict-0° baseline
+│   │   └── summarize_cv.py   # mean ± std over cross-validation folds
 │   └── train_lame_detection/ # Colab notebook that fine-tuned the YOLO11 lane model
 ├── src/
 │   ├── models/model.py
@@ -149,7 +154,10 @@ These are **open-loop** scores: the model is graded on recorded frames, not by d
 │       ├── run_steering_angle_prediciton.py   # steering-wheel replay only
 │       └── run_segmentation_obj_det.py        # YOLO overlay only
 ├── saved_models/             # steering checkpoint
-├── scripts/train_steering.slurm  # HPC training job (1× A100)
+├── scripts/
+│   ├── build_cache.slurm         # CPU job: preprocess all frames into one cache file
+│   ├── train_steering.slurm      # GPU job: time-split training + evaluation (1× A100)
+│   └── train_steering_cv.slurm   # GPU job array: blocked 5-fold cross-validation
 └── requirements.txt
 ```
 
@@ -191,10 +199,18 @@ python model_training/train_steering_angle/evaluate.py \
 tensorboard --logdir model_training/train_steering_angle/logs
 
 # on a Slurm cluster (used here: Ruche, Paris-Saclay mesocentre)
-sbatch scripts/train_steering.slurm
+sbatch scripts/build_cache.slurm            # once: decode all JPEGs into one 1.8 GB cache (CPU node)
+sbatch scripts/train_steering.slurm         # time split; add --augment for flips + brightness
 squeue -u $USER
 tail -f logs/fsd-steering-<jobid>.out
+
+# blocked 5-fold cross-validation: a Slurm job array, one A100 per fold
+sbatch scripts/train_steering_cv.slurm --augment
+tail -f logs/fsd-cv-<jobid>_0.out
+python model_training/train_steering_angle/summarize_cv.py runs/cv_<jobid>
 ```
+
+Split options for `train.py` and `evaluate.py` (use the same values in both): `--gap` (default 100 frames), `--n-folds` (0 = time split), `--fold`, `--block-size` (default 1,000 frames). Each run writes `result.json` with its best validation MAE and the predict-0° baseline.
 
 The lane model is fine-tuned in the Colab notebook under `model_training/train_lame_detection/`.
 
@@ -214,7 +230,7 @@ The demo runs on a laptop. Training, and especially turning this into a full-fle
 
 - **RAM:** the training script holds every preprocessed frame in memory: 45,406 × 66 × 200 × 3 bytes ≈ **1.8 GB** as uint8, more as float32 batches, on top of TensorFlow itself. 16 GB is comfortable; 8 GB is tight.
 - **GPU:** ~10,900 training steps over 1.6 M parameters, plus a full validation pass every epoch. Hours on a GPU become a day or more on a laptop CPU. Fine-tuning YOLO11m-seg (123 GFLOPs per 640 px image) effectively needs a CUDA GPU.
-- **Storage:** the raw JPEG dataset, checkpoints (the steering checkpoint alone is ~19 MB because Adam stores two extra copies of every weight), YOLO weights, TensorBoard logs and experiment runs. Plan for **10–20 GB** free.
+- **Storage:** the raw JPEG dataset (~2.3 GB) plus its preprocessed cache (~1.8 GB), checkpoints (the steering checkpoint alone is ~19 MB because Adam stores two extra copies of every weight), YOLO weights, TensorBoard logs and experiment runs. Plan for **10–20 GB** free.
 
 ### Real-time inference limits
 
@@ -237,7 +253,8 @@ The steering CNN is tiny (~28 M MACs per frame). The bottleneck is **YOLO11m-seg
 
 - **No collision avoidance.** The CNN outputs only a steering angle: no brake or throttle. YOLO detections are displayed but never used for control. If a pedestrian appeared, the overlay would outline them, but the car would not react.
 - **Open-loop evaluation only.** Scores replay recorded frames. In a real car, small steering errors shift the car and the next frame looks unlike anything in the training data, so errors can compound.
-- **Leaky original score.** The 3.59° MAE comes from a checkpoint trained on a random split; the honest time-split number is still to be measured.
+- **Leaky original score.** The 3.59° MAE comes from a checkpoint trained on a random split; the honest time-split and cross-validation numbers are still to be measured.
+- **No separate test set.** The best epoch is chosen on the validation frames, so validation scores are slightly optimistic.
 - **Skewed data.** Most frames are near 0°, so plain MSE training biases the model towards driving straight and under-steering in curves.
 - **Output range.** `2·atan(z)` caps predictions at ±180°, but 219 training labels exceed that (up to 501.8°).
 - **Single driver, single camera.** The lane model is trained on a different camera and roads (Roboflow), so its reported mAP is optimistic for this footage.
@@ -245,10 +262,11 @@ The steering CNN is tiny (~28 M MACs per frame). The bottleneck is **YOLO11m-seg
 ## Roadmap
 
 - [x] Honest evaluation: time-based split, best-checkpoint saving, bucketed MAE with a predict-0° baseline
-- [ ] Retrain with the time split and record the baseline
+- [x] Purge gap at split boundaries and blocked K-fold cross-validation (Slurm job array)
+- [x] Flip augmentation (mirror frame, negate angle) and random brightness
+- [ ] Retrain with the time split and with 5-fold CV; record the baselines
 - [ ] Fix small bugs (smoother NaN when prediction equals current angle, overlay self-blend, setup entry points)
-- [ ] Flip augmentation (mirror frame, negate angle)
-- [ ] Brightness / shadow / shift augmentation, YUV input
+- [ ] Shadow / shift augmentation, YUV input
 - [ ] Rebalance turning frames
 - [ ] Wider output range or linear head; Huber loss
 - [ ] Rewrite in `tf.keras` or PyTorch (BatchNorm, He init, LR schedule, mixed precision)

@@ -5,12 +5,16 @@ Run from the project root:
 
 Changes from the original version:
   * One epoch = one pass over the TRAINING images (the old code counted all images).
-  * Time-based train/validation split (see driving_data.py).
+  * Time-based train/validation split with a purge gap (see driving_data.py). With --n-folds K
+    and --fold i it trains fold i of a blocked K-fold split instead; run all folds (e.g. with
+    scripts/train_steering_cv.slurm) and combine them with summarize_cv.py.
+  * Writes <out-dir>/result.json (best validation MAE, predict-0 baseline, split settings).
   * After every epoch the WHOLE validation set is scored (MSE and mean absolute error in
     degrees) and the best model so far is kept in <out-dir>/best/.
   * Settings come from command-line arguments, and output is flushed so Slurm logs update live.
 """
 import argparse
+import json
 import os
 import time
 
@@ -37,6 +41,13 @@ def parse_args():
     p.add_argument("--allow-cpu", action="store_true", help="train even if no GPU is usable (slow)")
     p.add_argument("--augment", action="store_true",
                    help="random left-right flips (angle negated) and brightness on training batches")
+    p.add_argument("--gap", type=int, default=driving_data.GAP,
+                   help="drop training frames this close (in frames) to any validation frame")
+    p.add_argument("--n-folds", type=int, default=0,
+                   help="0 = single time split (last 20%% validates); K > 1 = blocked K-fold")
+    p.add_argument("--fold", type=int, default=0, help="which fold to hold out (0 .. n-folds - 1)")
+    p.add_argument("--block-size", type=int, default=driving_data.BLOCK_SIZE,
+                   help="contiguous frames per block in blocked K-fold")
     p.add_argument("--out-dir", default="model_training/train_steering_angle/save")
     p.add_argument("--log-dir", default="model_training/train_steering_angle/logs")
     return p.parse_args()
@@ -61,9 +72,13 @@ def main():
                          "pass --allow-cpu to train on CPU anyway.")
 
     print("Settings:", vars(args), flush=True)
-    data = driving_data.SteeringDataset(augment=args.augment)
+    data = driving_data.SteeringDataset(augment=args.augment, gap=args.gap, n_folds=args.n_folds,
+                                        fold=args.fold, block_size=args.block_size)
     steps_per_epoch = data.num_train // args.batch_size
-    print(f"train={data.num_train} val={data.num_val} steps/epoch={steps_per_epoch}", flush=True)
+    zero_mae = float(np.mean(np.abs(data.val_y)) * RAD_TO_DEG)  # always-predict-0 baseline
+    print(f"Split: {data.split_info}", flush=True)
+    print(f"train={data.num_train} val={data.num_val} steps/epoch={steps_per_epoch} "
+          f"predict-0 val MAE={zero_mae:.2f} deg", flush=True)
 
     # Loss = mean squared error + L2 regularisation on all weights
     train_vars = tf.trainable_variables()
@@ -86,7 +101,7 @@ def main():
         sess.run(tf.global_variables_initializer())
         writer = tf.summary.FileWriter(args.log_dir, graph=sess.graph)
 
-        best_mae = float("inf")
+        best_mae, best_epoch = float("inf"), 0
         for epoch in range(1, args.epochs + 1):
             t0 = time.time()
             data.shuffle()
@@ -107,13 +122,20 @@ def main():
 
             note = ""
             if val_mae < best_mae:
-                best_mae = val_mae
+                best_mae, best_epoch = val_mae, epoch
                 saver.save(sess, os.path.join(args.out_dir, "best", "model.ckpt"))
                 note = "  <-- new best, saved"
             print(f"Epoch {epoch}/{args.epochs}: val_mse={val_mse:.4f} val_MAE={val_mae:.2f} deg "
                   f"({time.time() - t0:.0f}s){note}", flush=True)
 
         writer.close()
+
+    result = {"split": data.split_info, "n_folds": args.n_folds, "fold": args.fold, "gap": args.gap,
+              "block_size": args.block_size, "augment": args.augment, "epochs": args.epochs,
+              "num_train": data.num_train, "num_val": data.num_val,
+              "best_epoch": best_epoch, "best_val_mae_deg": best_mae, "predict0_val_mae_deg": zero_mae}
+    with open(os.path.join(args.out_dir, "result.json"), "w") as f:
+        json.dump(result, f, indent=2)
 
     print(f"\nDone. Best validation MAE: {best_mae:.2f} degrees")
     print(f"Best model: {os.path.join(args.out_dir, 'best', 'model.ckpt')}")

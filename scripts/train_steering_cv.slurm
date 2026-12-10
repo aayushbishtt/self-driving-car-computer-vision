@@ -8,11 +8,11 @@
 #
 # The number of folds below (N_FOLDS) must match the --array range (0 .. N_FOLDS-1).
 #SBATCH --job-name=fsd-cv
-#SBATCH --partition=gpua100
+#SBATCH --partition=gpu
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
-#SBATCH --time=04:00:00
+#SBATCH --time=24:00:00
 #SBATCH --array=0-4                       # 5 tasks: fold 0, 1, 2, 3, 4
 #SBATCH --output=logs/%x-%A_%a.out        # %A = array job id, %a = fold number
 

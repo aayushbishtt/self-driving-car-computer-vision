@@ -6,11 +6,11 @@
 #
 # Lines starting with "#SBATCH" are instructions to Slurm (they look like comments to bash).
 #SBATCH --job-name=fsd-steering          # name shown in squeue
-#SBATCH --partition=gpua100              # queue with NVIDIA A100 GPUs (max 24 h)
+#SBATCH --partition=gpu                  # standard GPU queue (older GPUs than gpua100, max 24 h)
 #SBATCH --gres=gpu:1                     # ask for 1 GPU
 #SBATCH --cpus-per-task=8                # CPU cores (image loading, data handling)
 #SBATCH --mem=32G                        # RAM: dataset in memory is ~2 GB, plus TensorFlow
-#SBATCH --time=04:00:00                  # hard time limit (hh:mm:ss); the job is killed after this
+#SBATCH --time=24:00:00                  # hard time limit (hh:mm:ss); gpu maximum is 24 h
 #SBATCH --output=logs/%x-%j.out          # log file: %x = job name, %j = job id
 
 set -euo pipefail                         # stop at the first error instead of carrying on

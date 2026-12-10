@@ -1,7 +1,5 @@
-tensorflow
-opencv-python
-numpy
-pandas
-matplotlib
-keras
-ultralytics
+# Tested with Python 3.11 on macOS (Apple Silicon)
+tensorflow==2.20.0
+opencv-python==5.1.0.95
+ultralytics==8.4.231
+numpy==2.4.6

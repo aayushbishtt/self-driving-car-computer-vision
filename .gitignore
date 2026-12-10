@@ -21,3 +21,4 @@ __pycache__/
 # Preprocessed image cache (1.8 GB), rebuilt automatically
 *.npy
 *.npy.tmp
+.venv/

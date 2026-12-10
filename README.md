@@ -7,7 +7,9 @@
 
 <!-- On github.com: edit this README, delete the next line and drag demo_3x.mp4 into its place.
      GitHub replaces it with a https://github.com/user-attachments/assets/... link that plays inline. -->
-DRAG_demo_3x.mp4_HERE
+https://github.com/user-attachments/assets/2a5f0463-094e-420a-b5d4-3dc7047b7858
+
+
 
 <sub>Full 3-minute run played at **3× speed**, recorded on a MacBook Air (Apple Silicon) replaying recorded dashcam frames. Windows: dashcam view, predicted steering wheel, lane + object overlay. Also available as [`assets/demo_3x.mp4`](assets/demo_3x.mp4).</sub>
 

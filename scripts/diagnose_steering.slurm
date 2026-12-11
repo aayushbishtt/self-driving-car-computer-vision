@@ -3,7 +3,7 @@
 # memorising (good on train, bad on val) from not learning at all (bad on both).
 # Submit from the project root:   sbatch scripts/diagnose_steering.slurm
 #SBATCH --job-name=fsd-diagnose
-#SBATCH --partition=gpua100
+#SBATCH --partition=gpu
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G

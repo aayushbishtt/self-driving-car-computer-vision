@@ -8,6 +8,7 @@ data/driving_dataset/
 # Training outputs
 model_training/train_steering_angle/save/
 model_training/train_steering_angle/logs/
+model_training/train_steering_transformer/save/
 runs/
 logs/
 *.csv

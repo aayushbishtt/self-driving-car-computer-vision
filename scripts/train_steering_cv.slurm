@@ -1,6 +1,6 @@
 #!/bin/bash
 # Slurm job ARRAY: blocked 5-fold cross-validation of the steering CNN on Ruche.
-# Each array task trains one fold on its own A100; Slurm runs them in parallel when GPUs are free.
+# Each array task trains one fold on its own GPU; Slurm runs them in parallel when GPUs are free.
 #
 # Submit from the project root:   sbatch scripts/train_steering_cv.slurm
 # Extra arguments go to train.py:  sbatch scripts/train_steering_cv.slurm --augment

@@ -3,3 +3,5 @@ tensorflow==2.20.0
 opencv-python==5.1.0.95
 ultralytics==8.4.231
 numpy==2.4.6
+# Only for the transformer steering models (model_training/train_steering_transformer); PyTorch comes with ultralytics
+timm

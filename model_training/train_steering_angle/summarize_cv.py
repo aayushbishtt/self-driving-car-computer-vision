@@ -23,6 +23,9 @@ def main():
 
     rows = [json.load(open(f)) for f in files]
     rows.sort(key=lambda r: r["fold"])
+    arch = rows[0].get("arch", "pilotnet (TensorFlow)")
+    params = f", {rows[0]['params']:,} parameters" if "params" in rows[0] else ""
+    print(f"model: {arch}{params}")
     print(f"{rows[0]['split'].split(', fold')[0]}, augment={rows[0]['augment']}\n")
     print(f"{'fold':>4}{'train':>8}{'val':>7}{'best epoch':>12}{'model MAE':>12}{'predict-0 MAE':>16}")
     print("-" * 59)

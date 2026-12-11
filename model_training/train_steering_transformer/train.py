@@ -325,8 +325,10 @@ def main():
     by_bucket = bucket_table(true_deg, pred_deg)
     train_pred = predict(model, frames, train_t, autocast).cpu().numpy()
     train_mae = float(np.mean(np.abs(train_pred - angles[train_np])) * RAD_TO_DEG)
-    verdict = ("much lower than validation: it has memorised parts of the training drive"
-               if train_mae < 0.5 * best_mae else "close to validation: no sign of memorising")
+    ratio = train_mae / best_mae
+    verdict = (f"{ratio:.0%} of validation: " +
+               ("it has memorised much of the training drive" if ratio < 0.5 else
+                "some memorising" if ratio < 0.8 else "close to validation, little memorising"))
     print(f"Same model on its TRAINING frames: MAE {train_mae:.2f} deg ({verdict})", flush=True)
 
     with open(os.path.join(args.out_dir, "val_predictions.csv"), "w", newline="") as f:

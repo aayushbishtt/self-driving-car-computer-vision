@@ -131,7 +131,7 @@ Steering error is reported as mean absolute error (MAE) in degrees of steering-w
 | Always predict 0° (baseline) | 12.86° | The score of a useless model |
 | Saved checkpoint (`saved_models/regression_model`) | 3.59° (RMSE 5.62°, worst miss 135.4°) | **Optimistic**: trained on a random 80% split that overlapped most of this validation set |
 | Retrained, time split + 100-frame gap | *TBD* | The first honest number; to be added |
-| Blocked 5-fold CV (mean ± std) | see below | PilotNet re-implemented in PyTorch: **10.99° ± 3.47°** |
+| Blocked 5-fold CV (mean ± std) | see below | PilotNet re-implemented in PyTorch: **10.99° ± 3.47°**; best model (pretrained ViT + 4 frames of history): **6.79° ± 2.15°** |
 
 These are **open-loop** scores: the model is graded on recorded frames, not by driving a car. See [Limitations](#limitations).
 
@@ -155,6 +155,27 @@ All models below were trained by the same PyTorch script (`model_training/train_
 - **Every model memorises the single training drive** (PilotNet fold 0: 2.1° on training frames vs. 15.3° on validation frames).
 - **Caveats:** one training run per fold. The best epoch is chosen on the validation frames. The ViT has no ±180° output cap, unlike PilotNet.
 - **Hardware:** 1× V100 (Ruche `gpu` partition). One fold takes ≈ 5 min for PilotNet and ≈ 13 min for the ViT.
+
+#### Follow-ups: augmentation, a bigger backbone, and history for the ViT
+
+Same recipe, but with flip + brightness augmentation and 15 epochs. Each model changes one thing compared with the first column.
+
+| Fold | ViT + aug | DINOv2-S + aug | **ViT + 4 frames of history + aug** |
+|---|---:|---:|---:|
+| 0 | 11.01 | 10.55 | **9.26** |
+| 1 | 7.94 | 7.73 | **6.82** |
+| 2 | 5.97 | 5.45 | **5.02** |
+| 3 | 5.20 | 5.02 | **4.30** |
+| 4 | 10.23 | 10.10 | **8.55** |
+| **Mean MAE** | 8.07° | 7.77° | **6.79°** |
+| Error removed vs. predict 0° | 47% | 49% | **55%** |
+| Parameters | 5.5 M | 21.6 M | 6.3 M |
+| V100 time per fold | ≈ 5 min | ≈ 17 min | ≈ 33 min |
+
+- **History on top of pretraining gives the best model.** The DeiT-Tiny ViT encodes each of 4 frames taken 7 frames apart (the last ~0.7 s), and a small transformer combines them. It beats the single-frame ViT on all 5 folds (−1.28° on average, −1.7° on the hardest folds 0 and 4) and is 38% below PilotNet.
+- **Augmentation did not help** (8.07° vs 7.85° without it). The validation folds are different road, and flips and brightness changes don't create new scenes.
+- **A 4× larger backbone barely helped.** DINOv2-S beats the augmented DeiT-Tiny by 0.3° and only ties the plain one, at 2.5× the GPU time per epoch.
+- **Caveats:** one run per fold. The history model can't score the first ~21 frames after each block boundary, so it is graded on a slightly smaller set (fold 0: predict-0° gives 20.00° on its frames vs. 19.97°). Every model still memorises the training drive (history model: 1.6–2.8° on training frames).
 
 ## Project structure
 
@@ -294,7 +315,7 @@ The steering CNN is tiny (~28 M MACs per frame). The bottleneck is **YOLO11m-seg
 
 - **No collision avoidance.** The CNN outputs only a steering angle: no brake or throttle. YOLO detections are displayed but never used for control. If a pedestrian appeared, the overlay would outline them, but the car would not react.
 - **Open-loop evaluation only.** Scores replay recorded frames. In a real car, small steering errors shift the car and the next frame looks unlike anything in the training data, so errors can compound.
-- **Leaky original score.** The 3.59° MAE comes from a checkpoint trained on a random split. Honest blocked cross-validation gives 10.99° for PilotNet and 7.85° for the best model (see [Results](#results)). The demo still uses the original checkpoint.
+- **Leaky original score.** The 3.59° MAE comes from a checkpoint trained on a random split. Honest blocked cross-validation gives 10.99° for PilotNet and 6.79° for the best model (see [Results](#results)). The demo still uses the original checkpoint.
 - **No separate test set.** The best epoch is chosen on the validation frames, so validation scores are slightly optimistic.
 - **Skewed data.** Most frames are near 0°, so plain MSE training biases the model towards driving straight and under-steering in curves.
 - **Output range.** `2·atan(z)` caps predictions at ±180°, but 219 training labels exceed that (up to 501.8°).
@@ -313,7 +334,8 @@ The steering CNN is tiny (~28 M MACs per frame). The bottleneck is **YOLO11m-seg
 - [x] PyTorch trainer with LR schedule and mixed precision; PilotNet re-implemented as a control
 - [x] Pre-trained backbone: ViT (DeiT-Tiny), 29% lower CV error than PilotNet
 - [x] Temporal context: transformer over the last 8 frames, beats PilotNet on all 5 folds
-- [ ] Augmented ViT, pretrained ViT + temporal context, larger backbone (DINOv2-S)
+- [x] Augmented ViT, pretrained ViT + temporal context, larger backbone (DINOv2-S): ViT + 4 frames of history is best (6.79°)
+- [ ] Side-by-side comparison video on held-out frames (actual vs. PilotNet vs. best model)
 - [ ] Switch the demo to the best PyTorch model
 - [ ] Saliency maps (VisualBackProp / Grad-CAM)
 - [ ] Connect perception to control: lane-centre offset and obstacle-based braking

@@ -15,12 +15,17 @@ steering angle in radians, shape (B,).
   temporal  PilotNet conv1-5 turns each of the last T frames into one vector; a transformer attends
             over those T vectors and predicts the angle of the newest frame.
             Input shape (B, T, 3, 66, 200), oldest frame first.
+  vit_temporal  the temporal model with the pretrained ViT as its frame encoder instead of PilotNet's
+            convs: pretrained features (what won as "vit") plus motion over time (what won as "temporal").
+            Same input shape as temporal.
 """
 import torch
 import torch.nn.functional as F
 from torch import nn
 
-ARCHS = ("pilotnet", "hybrid", "temporal", "vit")
+ARCHS = ("pilotnet", "hybrid", "temporal", "vit", "vit_temporal")
+TEMPORAL_ARCHS = ("temporal", "vit_temporal")  # input is a window of frames
+PRETRAINED_ARCHS = ("vit", "vit_temporal")     # contain a pretrained timm backbone
 FRAME_SHAPE = (3, 66, 200)
 
 # (in channels, out channels, kernel, stride) of PilotNet's five conv layers, VALID padding
@@ -60,20 +65,30 @@ class PilotNet(nn.Module):
         return 2 * torch.atan(self.fc(self.convs(x))).squeeze(-1)
 
 
-class ViTRegressor(nn.Module):
-    def __init__(self, backbone="deit_tiny_patch16_224", img_size=(128, 384), pretrained=True, dropout=0.1):
+class ViTFeatures(nn.Module):
+    """Pretrained timm ViT as a frame encoder: (N, 3, 66, 200) -> (N, num_features)."""
+
+    def __init__(self, backbone="deit_tiny_patch16_224", img_size=(128, 384), pretrained=True):
         super().__init__()
-        import timm  # only this model needs it
+        import timm  # only the ViT models need it
 
         self.img_size = tuple(img_size)
         # img_size differs from 224x224: timm resizes the pretrained position embeddings to the new grid
         self.backbone = timm.create_model(backbone, pretrained=pretrained, num_classes=0,
                                           img_size=self.img_size, drop_path_rate=0.1)
-        self.head = nn.Sequential(nn.Dropout(dropout), nn.Linear(self.backbone.num_features, 1))
+        self.num_features = self.backbone.num_features
 
     def forward(self, x):
-        x = F.interpolate(x, size=self.img_size, mode="bilinear", align_corners=False)
-        return self.head(self.backbone(x)).squeeze(-1)
+        return self.backbone(F.interpolate(x, size=self.img_size, mode="bilinear", align_corners=False))
+
+
+class ViTRegressor(ViTFeatures):
+    def __init__(self, backbone="deit_tiny_patch16_224", img_size=(128, 384), pretrained=True, dropout=0.1):
+        super().__init__(backbone, img_size, pretrained)
+        self.head = nn.Sequential(nn.Dropout(dropout), nn.Linear(self.num_features, 1))
+
+    def forward(self, x):
+        return self.head(super().forward(x)).squeeze(-1)
 
 
 class HybridCNNTransformer(nn.Module):
@@ -96,11 +111,13 @@ class HybridCNNTransformer(nn.Module):
 
 
 class TemporalTransformer(nn.Module):
-    def __init__(self, seq_len=8, d_model=128, n_layers=4, n_heads=4, dropout=0.1):
+    def __init__(self, seq_len=8, d_model=128, n_layers=4, n_heads=4, dropout=0.1, frame_encoder=None):
         super().__init__()
         self.seq_len = seq_len
-        convs = pilotnet_convs(5)
-        self.frame_encoder = nn.Sequential(convs, nn.Flatten(), nn.Linear(output_shape(convs).numel(), d_model))
+        if frame_encoder is None:  # default: PilotNet conv1-5, trained from scratch
+            convs = pilotnet_convs(5)
+            frame_encoder = nn.Sequential(convs, nn.Flatten(), nn.Linear(output_shape(convs).numel(), d_model))
+        self.frame_encoder = frame_encoder  # any module mapping (N, 3, 66, 200) -> (N, d_model)
         self.pos = nn.Parameter(torch.zeros(1, seq_len, d_model))
         nn.init.trunc_normal_(self.pos, std=0.02)
         self.encoder = transformer_encoder(d_model, n_layers, n_heads, dropout)
@@ -129,4 +146,8 @@ def build_model(arch, d_model=128, n_layers=4, n_heads=4, dropout=0.1, seq_len=8
         return HybridCNNTransformer(d_model, n_layers, n_heads, dropout)
     if arch == "temporal":
         return TemporalTransformer(seq_len, d_model, n_layers, n_heads, dropout)
+    if arch == "vit_temporal":
+        feats = ViTFeatures(backbone, img_size, pretrained)
+        encoder = nn.Sequential(feats, nn.Linear(feats.num_features, d_model))
+        return TemporalTransformer(seq_len, d_model, n_layers, n_heads, dropout, frame_encoder=encoder)
     raise ValueError(f"unknown arch {arch!r}, choose from {ARCHS}")

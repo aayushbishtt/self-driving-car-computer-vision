@@ -1,6 +1,6 @@
 #!/bin/bash
 # Slurm job ARRAY: blocked 5-fold cross-validation of one PyTorch steering model on Ruche.
-# Pick the model with --arch (pilotnet | hybrid | temporal | vit); other arguments go to train.py.
+# Pick the model with --arch (pilotnet | hybrid | temporal | vit | vit_temporal); other arguments go to train.py.
 #
 # Submit from the project root, one array per model. --job-name also names the run folder:
 #   sbatch --job-name=cv-pilotnet scripts/train_transformer_cv.slurm --arch pilotnet
@@ -29,7 +29,7 @@ echo "Job $SLURM_ARRAY_JOB_ID ($SLURM_JOB_NAME) fold $FOLD/$N_FOLDS on $(hostnam
 nvidia-smi
 
 source /gpfs/softs/languages/anaconda3/2024.06/etc/profile.d/conda.sh
-conda activate "$WORKDIR/envs/fsd"
+conda activate "$WORKDIR/envs/fsd-torch"   # PyTorch env, kept apart from the TensorFlow one (fsd)
 cd "$SLURM_SUBMIT_DIR"
 
 # Pretrained ViT weights are downloaded once on the login node into this folder;

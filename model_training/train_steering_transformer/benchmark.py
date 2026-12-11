@@ -8,7 +8,7 @@ Run from the project root:
 
 Latency is for ONE frame (batch size 1), which is how the live demo calls the model.
 FLOPs are counted by PyTorch's FlopCounterMode (1 multiply-add = 2 FLOPs).
-For the temporal model there are two rows: "full window" encodes all T frames for every
+For the temporal models there are two rows: "full window" encodes all T frames for every
 prediction; "streaming" encodes only the new frame and reuses the vectors of the previous
 T-1 frames, which is how it would run in a car.
 """
@@ -22,7 +22,7 @@ import torch
 from torch.utils.flop_counter import FlopCounterMode
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from transformer_models import ARCHS, FRAME_SHAPE, build_model  # noqa: E402
+from transformer_models import ARCHS, FRAME_SHAPE, TEMPORAL_ARCHS, build_model  # noqa: E402
 
 
 def sync(device):
@@ -69,26 +69,26 @@ def main():
     device = torch.device(args.device)
 
     print(f"Device: {device}, PyTorch {torch.__version__}, {torch.get_num_threads()} CPU threads\n")
-    print(f"{'model':<28}{'params':>12}{'GFLOPs/frame':>14}{'ms/frame':>11}")
-    print("-" * 65)
+    print(f"{'model':<34}{'params':>12}{'GFLOPs/frame':>14}{'ms/frame':>11}")
+    print("-" * 71)
     for arch in ARCHS:
         try:
             model = build_model(arch, seq_len=args.seq_len, backbone=args.backbone,
                                 img_size=args.img_size, pretrained=False).eval()
         except ImportError as e:
-            print(f"{arch:<28}skipped ({e}; pip install timm)")
+            print(f"{arch:<34}skipped ({e}; pip install timm)")
             continue
         params = sum(q.numel() for q in model.parameters())
-        shape = (1, args.seq_len, *FRAME_SHAPE) if arch == "temporal" else (1, *FRAME_SHAPE)
+        shape = (1, args.seq_len, *FRAME_SHAPE) if arch in TEMPORAL_ARCHS else (1, *FRAME_SHAPE)
         x = torch.randn(shape)
         flops = count_flops(model, lambda: model(x))
         model.to(device)
         x = x.to(device)
-        name = f"temporal (full window, T={args.seq_len})" if arch == "temporal" else arch
+        name = f"{arch} (full window, T={args.seq_len})" if arch in TEMPORAL_ARCHS else arch
         ms = latency_ms(lambda: model(x), device, args.runs)
-        print(f"{name:<28}{params:>12,}{flops / 1e9:>14.3f}{ms:>11.2f}")
+        print(f"{name:<34}{params:>12,}{flops / 1e9:>14.3f}{ms:>11.2f}")
 
-        if arch == "temporal":
+        if arch in TEMPORAL_ARCHS:
             frame = x[:, -1]
             with torch.no_grad():
                 past = model.embed(x[0, :-1]).unsqueeze(0)  # vectors of the previous T-1 frames
@@ -100,7 +100,7 @@ def main():
                 torch.cat([past.cpu(), model.embed(frame.cpu()).unsqueeze(1)], 1)))
             model.to(device)
             ms = latency_ms(step, device, args.runs)
-            print(f"{'temporal (streaming)':<28}{params:>12,}{flops / 1e9:>14.3f}{ms:>11.2f}")
+            print(f"{arch + ' (streaming)':<34}{params:>12,}{flops / 1e9:>14.3f}{ms:>11.2f}")
     print("\nFor scale: the lane model in the demo (YOLO11m-seg) is about 123 GFLOPs per frame.")
 
 

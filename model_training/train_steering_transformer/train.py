@@ -1,4 +1,4 @@
-"""Train a steering model in PyTorch: PilotNet as a control, or one of three transformer variants
+"""Train a steering model in PyTorch: PilotNet as a control, or one of the transformer variants
 (see transformer_models.py).
 
 Run from the project root, e.g.
@@ -10,7 +10,7 @@ Quick check that the code runs (6,000 random frames, no dataset needed, CPU is f
 
 The data, the split (time split or blocked K-fold, with the purge gap) and the always-predict-0
 baseline come from ../train_steering_angle/driving_data.py, exactly as for the TensorFlow PilotNet.
-One difference for --arch temporal: a frame is only used as a target if its whole window of past
+One difference for --arch temporal / vit_temporal: a frame is only used as a target if its whole window of past
 frames lies in the same part of the drive (all train, or all validation). That drops the first
 (seq_len - 1) * seq_stride frames after every boundary. The predict-0 baseline is computed on the
 same frames, so the comparison stays fair.
@@ -38,7 +38,7 @@ import torch.nn.functional as F
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(HERE, "..", "train_steering_angle"))
 import driving_data  # noqa: E402
-from transformer_models import ARCHS, build_model  # noqa: E402
+from transformer_models import ARCHS, PRETRAINED_ARCHS, TEMPORAL_ARCHS, build_model  # noqa: E402
 
 RAD_TO_DEG = 180.0 / math.pi
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
@@ -53,18 +53,19 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--arch", choices=ARCHS, required=True)
     p.add_argument("--epochs", type=int, default=30)
-    p.add_argument("--batch-size", type=int, default=64)
+    p.add_argument("--batch-size", type=int, default=None,
+                   help="default 64; 16 for vit_temporal (each sample is seq-len ViT frames)")
     p.add_argument("--lr", type=float, default=3e-4, help="peak learning rate")
     p.add_argument("--weight-decay", type=float, default=0.05)
     p.add_argument("--warmup-epochs", type=float, default=1.0)
     p.add_argument("--augment", action="store_true",
                    help="random left-right flips (angle negated) and brightness, as in the TF train.py")
-    g = p.add_argument_group("transformer size (hybrid, temporal)")
+    g = p.add_argument_group("transformer size (hybrid, temporal, vit_temporal)")
     g.add_argument("--d-model", type=int, default=128)
     g.add_argument("--layers", type=int, default=4)
     g.add_argument("--heads", type=int, default=4)
     g.add_argument("--dropout", type=float, default=0.1)
-    g = p.add_argument_group("vit")
+    g = p.add_argument_group("pretrained backbone (vit, vit_temporal)")
     g.add_argument("--backbone", default="deit_tiny_patch16_224",
                    help="timm model name, e.g. vit_small_patch14_dinov2.lvd142m (then use --img-size 126 378)")
     g.add_argument("--img-size", type=int, nargs=2, default=[128, 384], metavar=("H", "W"),
@@ -72,7 +73,7 @@ def parse_args():
     g.add_argument("--no-pretrained", action="store_true", help="start from random weights instead of ImageNet")
     g.add_argument("--backbone-lr-scale", type=float, default=0.1,
                    help="the pretrained backbone learns this much slower than the new head")
-    g = p.add_argument_group("temporal")
+    g = p.add_argument_group("frame window (temporal, vit_temporal)")
     g.add_argument("--seq-len", type=int, default=8, help="frames per input window")
     g.add_argument("--seq-stride", type=int, default=3,
                    help="frames between window entries (8 entries x stride 3 span the last 22 frames)")
@@ -123,7 +124,7 @@ def load_frames(smoke):
 
 def window_offsets(args):
     """Frame offsets the model sees for target frame t, oldest first. [0] for single-frame models."""
-    if args.arch != "temporal":
+    if args.arch not in TEMPORAL_ARCHS:
         return np.array([0])
     return -args.seq_stride * np.arange(args.seq_len - 1, -1, -1)
 
@@ -174,7 +175,7 @@ def param_groups(model, args):
         if not p.requires_grad:
             continue
         decay = p.ndim > 1 and not any(k in name for k in ("pos", "cls", "token"))
-        slow = args.arch == "vit" and not args.no_pretrained and name.startswith("backbone.")
+        slow = args.arch in PRETRAINED_ARCHS and not args.no_pretrained and "backbone." in name
         groups.setdefault((decay, slow), []).append(p)
     return [{"params": ps, "weight_decay": args.weight_decay if decay else 0.0,
              "lr": args.lr * (args.backbone_lr_scale if slow else 1.0)}
@@ -227,6 +228,8 @@ def bucket_table(true_deg, pred_deg):
 
 def main():
     args = parse_args()
+    if args.batch_size is None:
+        args.batch_size = 16 if args.arch == "vit_temporal" else 64
     if args.smoke:
         args.epochs = 1
     torch.manual_seed(args.seed + args.fold)
@@ -245,20 +248,22 @@ def main():
                                                     fold=args.fold, block_size=args.block_size)
     offsets = window_offsets(args)
     train_np, val_np = valid_targets(train_idx, n, offsets), valid_targets(val_idx, n, offsets)
+    if args.smoke:  # keep the CPU check quick: score only a slice of the frames
+        train_np, val_np = train_np[:SMOKE_STEPS * args.batch_size], val_np[:256]
     split_info = driving_data.describe_split(args.n_folds, args.fold, args.gap, args.block_size)
     zero_mae = float(np.mean(np.abs(angles[val_np])) * RAD_TO_DEG)
     steps = len(train_np) // args.batch_size
     if args.smoke:
         steps = min(steps, SMOKE_STEPS)
     print(f"Split: {split_info}", flush=True)
-    if args.arch == "temporal":
+    if args.arch in TEMPORAL_ARCHS:
         print(f"Window: {len(offsets)} frames, offsets {offsets.tolist()}; frames whose window crosses a "
               f"split boundary are skipped ({len(train_idx) - len(train_np)} train, "
               f"{len(val_idx) - len(val_np)} val)", flush=True)
     print(f"train={len(train_np)} val={len(val_np)} steps/epoch={steps} "
           f"predict-0 val MAE={zero_mae:.2f} deg", flush=True)
 
-    frames = Frames(images, angles, offsets, args.arch == "temporal", device)
+    frames = Frames(images, angles, offsets, args.arch in TEMPORAL_ARCHS, device)
     train_t = torch.as_tensor(train_np, device=device)
     val_t = torch.as_tensor(val_np, device=device)
     val_y = frames.angles[val_t]

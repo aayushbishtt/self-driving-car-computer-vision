@@ -1,4 +1,7 @@
 
+# Private experiment notes (results and Ruche job history); summary tables go in README.md
+EXPERIMENTS.md
+
 # Python environment (2.2 GB, Mac-only, rebuild from requirements.txt)
 .conda/
 

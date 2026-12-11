@@ -131,9 +131,30 @@ Steering error is reported as mean absolute error (MAE) in degrees of steering-w
 | Always predict 0° (baseline) | 12.86° | The score of a useless model |
 | Saved checkpoint (`saved_models/regression_model`) | 3.59° (RMSE 5.62°, worst miss 135.4°) | **Optimistic**: trained on a random 80% split that overlapped most of this validation set |
 | Retrained, time split + 100-frame gap | *TBD* | The first honest number; to be added |
-| Blocked 5-fold CV (mean ± std) | *TBD* | Covers the whole drive; to be added |
+| Blocked 5-fold CV (mean ± std) | see below | PilotNet re-implemented in PyTorch: **10.99° ± 3.47°** |
 
 These are **open-loop** scores: the model is graded on recorded frames, not by driving a car. See [Limitations](#limitations).
+
+### Transformers vs. PilotNet (PyTorch, blocked 5-fold cross-validation)
+
+All models below were trained by the same PyTorch script (`model_training/train_steering_transformer/`): AdamW, warm-up + cosine schedule, 30 epochs, mixed precision, no augmentation. Only the architecture changes. Each fold holds out a different fifth of the drive, so the table compares models **on the same stretch of road**.
+
+| Fold | Predict 0° | PilotNet | Hybrid CNN + transformer | Temporal (8 frames) | **ViT (DeiT-Tiny, pretrained)** |
+|---|---:|---:|---:|---:|---:|
+| 0 | 19.97 | 15.33 | 15.85 | 13.38 | **10.70** |
+| 1 | 14.98 | 10.91 | 10.75 | 9.44 | **7.61** |
+| 2 | 11.48 | 7.07 | 8.19 | 6.85 | **5.88** |
+| 3 | 11.21 | 8.17 | 7.66 | 8.02 | **4.50** |
+| 4 | 18.46 | 13.45 | 14.11 | 11.90 | **10.56** |
+| **Mean MAE** | 15.22° | 10.99° | 11.31° | 9.92° | **7.85°** |
+| Error removed vs. predict 0° | – | 28% | 26% | 35% | **48%** |
+| Parameters | – | 1.6 M | 0.9 M | 1.1 M | 5.5 M |
+
+- **Pretraining is what helps.** The ImageNet-pretrained ViT beats PilotNet on every fold (29% lower error on average). The hybrid model also uses attention but learns from scratch, and it only ties PilotNet, though with 45% fewer parameters.
+- **Temporal context helps too.** Seeing the last ~0.7 s of video beats single-frame PilotNet on all 5 folds (−1.1° on average).
+- **Every model memorises the single training drive** (PilotNet fold 0: 2.1° on training frames vs. 15.3° on validation frames).
+- **Caveats:** one training run per fold. The best epoch is chosen on the validation frames. The ViT has no ±180° output cap, unlike PilotNet.
+- **Hardware:** 1× V100 (Ruche `gpu` partition). One fold takes ≈ 5 min for PilotNet and ≈ 13 min for the ViT.
 
 ## Project structure
 
@@ -146,6 +167,10 @@ These are **open-loop** scores: the model is graded on recorded frames, not by d
 │   │   ├── train.py          # training loop, best-checkpoint saving, TensorBoard logs, result.json
 │   │   ├── evaluate.py       # MAE per turn bucket vs. the predict-0° baseline
 │   │   └── summarize_cv.py   # mean ± std over cross-validation folds
+│   ├── train_steering_transformer/   # PyTorch: PilotNet control + transformer models
+│   │   ├── transformer_models.py     # pilotnet, hybrid, temporal, vit, vit_temporal
+│   │   ├── train.py                  # shared trainer (same splits as above), result.json per fold
+│   │   └── benchmark.py              # parameters, FLOPs and ms per frame on this machine
 │   └── train_lame_detection/ # Colab notebook that fine-tuned the YOLO11 lane model
 ├── src/
 │   ├── models/model.py
@@ -157,7 +182,8 @@ These are **open-loop** scores: the model is graded on recorded frames, not by d
 ├── scripts/
 │   ├── build_cache.slurm         # CPU job: preprocess all frames into one cache file
 │   ├── train_steering.slurm      # GPU job: time-split training + evaluation (1× A100)
-│   └── train_steering_cv.slurm   # GPU job array: blocked 5-fold cross-validation
+│   ├── train_steering_cv.slurm   # GPU job array: blocked 5-fold cross-validation
+│   └── train_transformer_cv.slurm # GPU job array: 5-fold CV of one PyTorch model (--arch)
 └── requirements.txt
 ```
 
@@ -210,6 +236,21 @@ tail -f logs/fsd-cv-<jobid>_0.out
 python model_training/train_steering_angle/summarize_cv.py runs/cv_<jobid>
 ```
 
+**PyTorch models** (`pilotnet`, `hybrid`, `temporal`, `vit`, `vit_temporal`):
+
+```bash
+# check that everything runs: random frames, CPU, about a minute
+python model_training/train_steering_transformer/train.py --arch temporal --smoke
+
+# blocked 5-fold CV of one model on Slurm (the vit models need `pip install timm` and pretrained
+# weights downloaded once on a node with internet access)
+sbatch --job-name=cv-vit scripts/train_transformer_cv.slurm --arch vit
+python model_training/train_steering_angle/summarize_cv.py runs/cv-vit_<jobid>
+
+# size and speed of every model on this machine (random weights, no dataset needed)
+python model_training/train_steering_transformer/benchmark.py
+```
+
 Split options for `train.py` and `evaluate.py` (use the same values in both): `--gap` (default 100 frames), `--n-folds` (0 = time split), `--fold`, `--block-size` (default 1,000 frames). Each run writes `result.json` with its best validation MAE and the predict-0° baseline.
 
 The lane model is fine-tuned in the Colab notebook under `model_training/train_lame_detection/`.
@@ -253,7 +294,7 @@ The steering CNN is tiny (~28 M MACs per frame). The bottleneck is **YOLO11m-seg
 
 - **No collision avoidance.** The CNN outputs only a steering angle: no brake or throttle. YOLO detections are displayed but never used for control. If a pedestrian appeared, the overlay would outline them, but the car would not react.
 - **Open-loop evaluation only.** Scores replay recorded frames. In a real car, small steering errors shift the car and the next frame looks unlike anything in the training data, so errors can compound.
-- **Leaky original score.** The 3.59° MAE comes from a checkpoint trained on a random split; the honest time-split and cross-validation numbers are still to be measured.
+- **Leaky original score.** The 3.59° MAE comes from a checkpoint trained on a random split. Honest blocked cross-validation gives 10.99° for PilotNet and 7.85° for the best model (see [Results](#results)). The demo still uses the original checkpoint.
 - **No separate test set.** The best epoch is chosen on the validation frames, so validation scores are slightly optimistic.
 - **Skewed data.** Most frames are near 0°, so plain MSE training biases the model towards driving straight and under-steering in curves.
 - **Output range.** `2·atan(z)` caps predictions at ±180°, but 219 training labels exceed that (up to 501.8°).
@@ -269,9 +310,11 @@ The steering CNN is tiny (~28 M MACs per frame). The bottleneck is **YOLO11m-seg
 - [ ] Shadow / shift augmentation, YUV input
 - [ ] Rebalance turning frames
 - [ ] Wider output range or linear head; Huber loss
-- [ ] Rewrite in `tf.keras` or PyTorch (BatchNorm, He init, LR schedule, mixed precision)
-- [ ] Pre-trained backbone (EfficientNet-B0 / ResNet-18)
-- [ ] Temporal context (frame stacking or GRU)
+- [x] PyTorch trainer with LR schedule and mixed precision; PilotNet re-implemented as a control
+- [x] Pre-trained backbone: ViT (DeiT-Tiny), 29% lower CV error than PilotNet
+- [x] Temporal context: transformer over the last 8 frames, beats PilotNet on all 5 folds
+- [ ] Augmented ViT, pretrained ViT + temporal context, larger backbone (DINOv2-S)
+- [ ] Switch the demo to the best PyTorch model
 - [ ] Saliency maps (VisualBackProp / Grad-CAM)
 - [ ] Connect perception to control: lane-centre offset and obstacle-based braking
 - [ ] Closed-loop test in CARLA
